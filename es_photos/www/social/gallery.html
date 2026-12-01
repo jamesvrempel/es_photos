@@ -398,6 +398,7 @@
             <div class="esp-drop-icon">⬆</div>
             <b>{{ _("Drop photos here") }}</b>
             <span class="es-muted">{{ _("or click to choose — JPEG, PNG, WebP up to {0} MB each").format(max_mb) }}</span>
+            {% if shrink_mb %}<span class="es-muted">{{ _("Photos over {0} MB are shrunk before uploading.").format(shrink_mb) }}</span>{% endif %}
           </div>
           <input type="file" accept="image/*" multiple hidden data-esp-file>
         </div>

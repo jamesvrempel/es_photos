@@ -16,6 +16,7 @@
   "cb_g1",
   "allow_member_albums",
   "max_upload_mb",
+  "shrink_above_mb",
   "enable_downloads",
   "show_exif",
   "enable_comments",
@@ -110,6 +111,15 @@
    "label": "Max upload size (MB)"
   },
   {
+   "default": "0",
+   "description": "Photos larger than this are shrunk in the browser before they are sent (JPEG; camera details such as date taken are kept). E.g. 19 keeps every upload under 20 MB. 0 = upload photos as they are.",
+   "fieldname": "shrink_above_mb",
+   "fieldtype": "Float",
+   "label": "Shrink photos larger than (MB)",
+   "non_negative": 1,
+   "precision": "1"
+  },
+  {
    "default": "1",
    "fieldname": "enable_downloads",
    "fieldtype": "Check",
@@ -181,7 +191,7 @@
  ],
  "issingle": 1,
  "links": [],
- "modified": "2026-10-28 13:20:00.000000",
+ "modified": "2026-12-01 17:30:00.000000",
  "modified_by": "Administrator",
  "module": "ES Photos",
  "name": "ES Photos Settings",

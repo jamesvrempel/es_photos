@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.6.7 — 2026-12-01
+
+### Added
+- **Shrink photos before upload**: ES Photos Settings → *Shrink photos larger than (MB)*.
+  A JPEG, PNG or WebP over that size is re-encoded as JPEG in the browser (quality first,
+  then dimensions) until it fits, so large camera files upload faster and stay under the
+  server's limits. The original's EXIF (date taken, camera, lens, GPS) is copied into the
+  smaller file and the picture is turned upright. The tile shows e.g. "26.1 → 18.7 MB".
+  0 (the default) uploads photos as they are. Files the browser can't decode (e.g. HEIC
+  outside Safari) are sent unchanged.
+
+### Changed
+- **Automatic retry**: a photo whose upload drops or meets a busy/unavailable server
+  (connection lost, 408, 429, 500, 502–504, 520–524) is retried up to 4 times, waiting
+  3 s, 10 s, 30 s and 60 s; the tile counts down ("retry 2/4 in 10s"). The summary now
+  includes failures and a **Retry failed** button.
+
 ## 0.6.6 — 2026-10-28
 
 ### Added

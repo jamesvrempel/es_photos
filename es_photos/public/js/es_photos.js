@@ -442,11 +442,121 @@
 
     var PHOTO_EXT = /\.(jpe?g|png|webp|gif|tiff?|bmp|heic|heif)$/i;
     var maxBytes = (CFG.max_mb || 0) * 1048576;
-    var failed = 0, skippedDup = 0;
+    var failed = 0, skippedDup = 0, queueJobs = [];
+
+    var shrinkBytes = (CFG.shrink_mb || 0) * 1048576;
 
     var PARALLEL = 2;              // uploads at a time
     var TIMEOUT_MS = 10 * 60000;   // give up on one photo after 10 minutes without an answer
-    var RETRY_STATUS = [0, 502, 503, 504, 520, 522, 524];
+    var RETRY_STATUS = [0, 408, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524];
+    var MAX_TRIES = 5;             // first try + 4 automatic retries
+    var RETRY_WAIT = [3, 10, 30, 60];  // seconds before each automatic retry
+
+    // ---------------------------------------------------------------- shrink before upload
+    // A photo over shrink_mb is re-encoded as JPEG in the browser (quality first, then
+    // dimensions) until it fits. The original's EXIF block (date taken, camera, GPS) is
+    // copied into the new file, with Orientation reset because the pixels are already upright.
+
+    function readBytes(blob) {
+      return new Promise(function (ok, no) {
+        var r = new FileReader();
+        r.onload = function () { ok(new Uint8Array(r.result)); };
+        r.onerror = function () { no(r.error); };
+        r.readAsArrayBuffer(blob);
+      });
+    }
+
+    function exifSegment(b) {
+      // returns the APP1 "Exif" segment (marker included) of a JPEG, or null
+      if (b[0] !== 0xFF || b[1] !== 0xD8) return null;
+      var i = 2;
+      while (i + 4 < b.length && b[i] === 0xFF) {
+        var m = b[i + 1], len = (b[i + 2] << 8) | b[i + 3];
+        if (m === 0xDA || m === 0xD9) break;
+        if (m === 0xE1 && b[i + 4] === 0x45 && b[i + 5] === 0x78 && b[i + 6] === 0x69 && b[i + 7] === 0x66) {
+          return b.slice(i, i + 2 + len);
+        }
+        i += 2 + len;
+      }
+      return null;
+    }
+
+    function resetOrientation(seg) {
+      // seg = FFE1 len "Exif\0\0" TIFF…; set IFD0 tag 0x0112 to 1
+      var t = 10, little = seg[t] === 0x49;
+      function u16(o) { return little ? seg[o] | (seg[o + 1] << 8) : (seg[o] << 8) | seg[o + 1]; }
+      function u32(o) { return little ? (seg[o] | (seg[o + 1] << 8) | (seg[o + 2] << 16)) + seg[o + 3] * 16777216
+                                      : seg[o] * 16777216 + ((seg[o + 1] << 16) | (seg[o + 2] << 8) | seg[o + 3]); }
+      try {
+        var ifd = t + u32(t + 4), n = u16(ifd);
+        for (var k = 0; k < n; k++) {
+          var e = ifd + 2 + k * 12;
+          if (u16(e) === 0x0112) {
+            if (little) { seg[e + 8] = 1; seg[e + 9] = 0; } else { seg[e + 8] = 0; seg[e + 9] = 1; }
+          }
+        }
+      } catch (err) { /* leave as is */ }
+      return seg;
+    }
+
+    function withExif(jpegBlob, seg) {
+      if (!seg || seg.length > 65535) return Promise.resolve(jpegBlob);
+      return readBytes(jpegBlob).then(function (b) {
+        // drop any APP0/APP1 the encoder wrote right after SOI, then insert the original EXIF
+        var i = 2;
+        while (b[i] === 0xFF && (b[i + 1] === 0xE0 || b[i + 1] === 0xE1)) i += 2 + ((b[i + 2] << 8) | b[i + 3]);
+        return new Blob([b.slice(0, 2), seg, b.slice(i)], { type: "image/jpeg" });
+      });
+    }
+
+    function encode(bitmap, scale, quality) {
+      var c = document.createElement("canvas");
+      c.width = Math.max(1, Math.round(bitmap.width * scale));
+      c.height = Math.max(1, Math.round(bitmap.height * scale));
+      var g = c.getContext("2d");
+      g.imageSmoothingQuality = "high";
+      g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height);   // transparent PNG -> white, not black
+      g.drawImage(bitmap, 0, 0, c.width, c.height);
+      return new Promise(function (ok) {
+        c.toBlob(function (b) { c.width = c.height = 0; ok(b); }, "image/jpeg", quality);
+      });
+    }
+
+    function shrink(job) {
+      var f = job.file;
+      if (!shrinkBytes || f.size <= shrinkBytes || !window.createImageBitmap) return Promise.resolve(f);
+      var target = shrinkBytes * 0.97, seg = null;
+      job.el.querySelector(".esp-q-state").textContent = "shrinking…";
+      return readBytes(f.slice(0, 256 * 1024)).then(function (head) {
+        seg = exifSegment(head);
+        if (seg) seg = resetOrientation(seg);
+        return createImageBitmap(f, { imageOrientation: "from-image" });
+      }).then(function (bmp) {
+        var scale = 1, q = 0.92, tries = 0;
+        function attempt() {
+          return encode(bmp, scale, q).then(function (blob) {
+            tries++;
+            if (!blob) throw new Error("encode failed");
+            if (blob.size <= target || tries >= 8) return blob;
+            if (q > 0.8) q = Math.max(0.8, q - 0.06);
+            else scale *= Math.max(0.5, Math.sqrt(target / blob.size) * 0.95);
+            return attempt();
+          });
+        }
+        return attempt().then(function (blob) {
+          bmp.close && bmp.close();
+          return withExif(blob, seg);
+        });
+      }).then(function (blob) {
+        if (blob.size >= f.size) return f;   // nothing gained
+        var name = f.name.replace(/\.[^.]+$/, "") + ".jpg";
+        job.el.querySelector(".esp-q-name").textContent =
+          f.name + " · " + (f.size / 1048576).toFixed(1) + " → " + (blob.size / 1048576).toFixed(1) + " MB";
+        return new File([blob], name, { type: "image/jpeg", lastModified: f.lastModified });
+      }).catch(function () {
+        return f;   // the browser can't decode it (e.g. HEIC outside Safari): send as it is
+      });
+    }
 
     function fail(job, msg, final) {
       failed++;
@@ -461,7 +571,7 @@
 
     function retry(job) {
       if (!job.failed) return;
-      failed--; job.failed = false; job.tries = 0;
+      failed--; job.failed = false; job.tries = 0; job.waiting = false;
       job.el.classList.remove("err", "retry");
       job.el.querySelector(".esp-q-msg").hidden = true;
       job.el.querySelector(".esp-q-state").textContent = "waiting";
@@ -488,8 +598,10 @@
           el.querySelector(".esp-q-name").textContent = f.name + " · " + (f.size / 1048576).toFixed(1) + " MB";
           queue.appendChild(el);
           var job = { file: f, el: el, tries: 0 };
+          queueJobs.push(job);
           el.addEventListener("click", function () { retry(job); });
-          if (maxBytes && f.size > maxBytes) {
+          var canShrink = shrinkBytes && /^image\/(jpeg|png|webp)$/i.test(f.type || "") ;
+          if (maxBytes && f.size > maxBytes && !canShrink) {
             fail(job, "Too large: " + (f.size / 1048576).toFixed(1) + " MB (limit " + CFG.max_mb + " MB)", true);
             return;
           }
@@ -511,22 +623,57 @@
 
     function pump() {
       while (active < PARALLEL && pending.length) send(pending.shift());
-      if (!active && !pending.length && failed) {
+      var waiting = queueJobs.some(function (j) { return j.waiting || j.preparing && !j.upload; });
+      if (!active && !pending.length && !waiting && failed) {
         toast(failed + " photo" + (failed === 1 ? "" : "s") + " couldn't be uploaded — the reason is shown on each red one.");
       }
-      if (!active && !pending.length && (uploaded || skippedDup)) {
+      if (!active && !pending.length && !waiting && (uploaded || skippedDup || failed)) {
         done.hidden = false;
         done.innerHTML = "✅ " + uploaded + " photo" + (uploaded === 1 ? "" : "s") + " uploaded" +
-          (skippedDup ? " · " + skippedDup + " already in this album (skipped)" : "") + '. <a href="' +
-          esc(CFG.base + "/album/" + albumName) + '"><b>Open the album →</b></a>';
+          (skippedDup ? " · " + skippedDup + " already in this album (skipped)" : "") +
+          (failed ? " · " + failed + " failed" : "") + '. <a href="' +
+          esc(CFG.base + "/album/" + albumName) + '"><b>Open the album →</b></a>' +
+          (queueJobs.some(function (j) { return j.failed; }) ? ' <button type="button" class="es-btn" data-esp-retry-all>↻ ' + "Retry failed" + "</button>" : "");
+        var ra = done.querySelector("[data-esp-retry-all]");
+        if (ra) ra.addEventListener("click", function () {
+          queueJobs.filter(function (j) { return j.failed; }).forEach(retry);
+        });
       }
+    }
+
+    function scheduleRetry(job, msg) {
+      var wait = RETRY_WAIT[Math.min(job.tries - 1, RETRY_WAIT.length - 1)];
+      var state = job.el.querySelector(".esp-q-state");
+      job.waiting = true;
+      job.el.querySelector(".esp-q-bar").style.width = "0";
+      (function tick(left) {
+        if (!job.waiting) return;
+        if (left <= 0) { job.waiting = false; pending.unshift(job); pump(); return; }
+        state.textContent = "retry " + job.tries + "/" + (MAX_TRIES - 1) + " in " + left + "s";
+        job.el.title = job.file.name + ": " + msg;
+        setTimeout(function () { tick(left - 1); }, 1000);
+      })(wait);
     }
 
     function send(job) {
       active++;
+      if (!job.upload) {
+        // shrink once, then (re)send the same bytes on every retry
+        job.preparing = shrink(job).then(function (blob) {
+          job.upload = blob;
+          if (maxBytes && blob.size > maxBytes) {
+            var e = new Error("Too large: " + (blob.size / 1048576).toFixed(1) + " MB (limit " + CFG.max_mb + " MB)");
+            e.final = true; throw e;
+          }
+        });
+        job.preparing.then(function () { active--; send(job); }, function (err) {
+          active--; fail(job, err.message, !!err.final); pump();
+        });
+        return;
+      }
       job.tries++;
       var fd = new FormData();
-      fd.append("file", job.file, job.file.name);
+      fd.append("file", job.upload, job.upload.name || job.file.name);
       fd.append("album", albumName);
       var xhr = new XMLHttpRequest();
       xhr.open("POST", "/api/method/es_photos.api.upload_photo");
@@ -554,8 +701,8 @@
           uploaded++; state.textContent = "✓"; barEl.style.width = "100%";
           var img = job.el.querySelector("img");
           if (ok.thumb) { img.src = ok.thumb; img.hidden = false; }
-        } else if (job.tries < 2 && RETRY_STATUS.indexOf(xhr.status) >= 0) {
-          pending.unshift(job);       // one automatic retry for dropped connections / timeouts
+        } else if (job.tries < MAX_TRIES && (xhr.status === 0 || RETRY_STATUS.indexOf(xhr.status) >= 0)) {
+          scheduleRetry(job, msg);    // dropped connection, timeout or busy server: wait and try again
         } else {
           fail(job, msg);
         }
@@ -583,7 +730,7 @@
     });
     drop.addEventListener("drop", function (e) { addFiles(e.dataTransfer.files); });
     window.addEventListener("beforeunload", function (e) {
-      if (active || pending.length) { e.preventDefault(); e.returnValue = ""; }
+      if (active || pending.length || queueJobs.some(function (j) { return j.waiting; })) { e.preventDefault(); e.returnValue = ""; }
     });
 
     var addVideo = $("[data-esp-add-video]", up);

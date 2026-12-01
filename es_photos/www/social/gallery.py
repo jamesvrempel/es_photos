@@ -23,7 +23,7 @@ from urllib.parse import unquote, urlencode
 
 import frappe
 from frappe import _
-from frappe.utils import cint, format_datetime, get_url
+from frappe.utils import cint, flt, format_datetime, get_url
 
 from es_photos import gallery as G
 from es_photos import social as S
@@ -95,6 +95,7 @@ def get_context(context):
 			"keyword": context.get("keyword_name"),
 			"sort": frappe.form_dict.get("sort"),
 			"max_mb": context.get("max_mb"),
+			"shrink_mb": context.get("shrink_mb"),
 			"slideshow_seconds": min(cint(s.slideshow_seconds), 120) if cint(s.slideshow_seconds) >= 1 else 5,
 		}
 	)
@@ -437,6 +438,8 @@ def v_upload(context, parts, v):
 	context.groups_for_select = _my_groups(v)
 	context.page_title = context.heading = _("Upload photos")
 	context.max_mb = round(max_upload_bytes() / 1048576, 1)
+	shrink = flt(G.settings().get("shrink_above_mb"))
+	context.shrink_mb = min(shrink, context.max_mb) if shrink > 0 else 0
 	_crumbs(context, (context.heading, None))
 
 
