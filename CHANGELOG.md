@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.8 — 2026-12-01
+
+### Added
+- **Upload monitor** on the upload page: one bar for the whole batch that stays in view
+  while scrolling — green for uploaded, striped blue for what is being sent, red for
+  failures — with the percentage, "12 of 40 done · 2 uploading · 1 waiting to retry ·
+  1 failed", MB sent of total, upload speed and time left. The browser tab title shows the
+  percentage too, so progress is visible from another tab.
+
 ## 0.6.7 — 2026-12-01
 
 ### Added

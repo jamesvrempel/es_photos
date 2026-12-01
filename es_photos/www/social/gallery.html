@@ -406,6 +406,21 @@
           <summary>{{ _("Add a YouTube or Vimeo video instead") }}</summary>
           <div class="esp-inline"><input name="video_url" placeholder="https://www.youtube.com/watch?v=…" data-esp-video-url><input name="video_title" placeholder="{{ _('Title') }}" data-esp-video-title><button type="button" class="es-btn" data-esp-add-video>{{ _("Add video") }}</button></div>
         </details>
+        <div class="esp-monitor" data-esp-monitor hidden aria-live="polite">
+          <div class="esp-mon-head">
+            <b data-mon-title>{{ _("Uploading") }}</b>
+            <span class="esp-mon-pct" data-mon-pct>0%</span>
+          </div>
+          <div class="esp-mon-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" data-mon-bar>
+            <i class="ok" data-mon-ok></i><i class="cur" data-mon-cur></i><i class="bad" data-mon-bad></i>
+          </div>
+          <div class="esp-mon-stats">
+            <span data-mon-count></span>
+            <span data-mon-bytes></span>
+            <span data-mon-speed></span>
+            <span data-mon-eta></span>
+          </div>
+        </div>
         <div class="esp-queue" data-esp-queue></div>
         <div class="esp-upload-done" data-esp-upload-done hidden></div>
       </section>

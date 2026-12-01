@@ -421,6 +421,7 @@
     var albumSel = $("[data-esp-upload-album]", up), newBox = $("[data-esp-new-album]", up);
     var drop = $("[data-esp-drop]", up), input = $("[data-esp-file]", up), queue = $("[data-esp-queue]", up);
     var done = $("[data-esp-upload-done]", up);
+    var mon = $("[data-esp-monitor]", up);
     var albumName = albumSel.value || null, uploaded = 0, active = 0, pending = [];
     wirePrivacy(newBox);
     albumSel.addEventListener("change", function () { albumName = albumSel.value || null; newBox.hidden = !!albumName; });
@@ -558,9 +559,83 @@
       });
     }
 
+    // ---------------------------------------------------------------- upload monitor
+    // One bar for the whole batch: green = uploaded, striped = being sent, red = failed.
+    var samples = [], monQueued = false, baseTitle = document.title;
+    function fmtMB(b) { return b >= 1073741824 ? (b / 1073741824).toFixed(2) + " GB" : (b / 1048576).toFixed(b < 10485760 ? 1 : 0) + " MB"; }
+    function fmtTime(s) {
+      if (!isFinite(s) || s < 0) return "";
+      if (s < 60) return Math.max(1, Math.round(s)) + " s";
+      if (s < 3600) return Math.round(s / 60) + " min";
+      return Math.floor(s / 3600) + " h " + Math.round((s % 3600) / 60) + " min";
+    }
+    function monitor() {
+      if (monQueued || !mon) return;
+      monQueued = true;
+      requestAnimationFrame(function () { monQueued = false; drawMonitor(); });
+    }
+    function drawMonitor() {
+      var jobs = queueJobs.filter(function (j) { return !j.rejected; });
+      if (!jobs.length) { mon.hidden = true; return; }
+      mon.hidden = false;
+      var total = 0, okB = 0, curB = 0, badB = 0, sent = 0;
+      var nDone = 0, nDup = 0, nFail = 0, nUp = 0, nRetry = 0, nPrep = 0;
+      jobs.forEach(function (j) {
+        var size = j.upload ? j.upload.size : j.file.size;
+        total += size;
+        if (j.ok) { okB += size; sent += size; if (j.dup) nDup++; else nDone++; }
+        else if (j.failed || j.final) { badB += size; nFail++; }
+        else {
+          curB += j.loaded || 0; sent += j.loaded || 0;
+          if (j.waiting) nRetry++;
+          else if (j.sending) nUp++;
+          else if (j.preparing && !j.upload) nPrep++;
+        }
+      });
+      var finished = jobs.every(function (j) { return j.ok || j.failed || j.final; });
+      var pct = total ? Math.floor((okB + curB) / total * 100) : 0;
+      if (finished && !nFail) pct = 100;
+      $("[data-mon-ok]", mon).style.width = (total ? okB / total * 100 : 0) + "%";
+      $("[data-mon-cur]", mon).style.width = (total ? curB / total * 100 : 0) + "%";
+      $("[data-mon-bad]", mon).style.width = (total ? badB / total * 100 : 0) + "%";
+      $("[data-mon-bar]", mon).setAttribute("aria-valuenow", pct);
+      $("[data-mon-pct]", mon).textContent = pct + "%";
+      mon.classList.toggle("finished", finished);
+      $("[data-mon-title]", mon).textContent = finished
+        ? (nFail ? "Finished — " + nFail + " failed" : "All uploads finished")
+        : "Uploading " + jobs.length + " photo" + (jobs.length === 1 ? "" : "s");
+
+      var parts = [(nDone + nDup) + " of " + jobs.length + " done"];
+      if (nUp) parts.push(nUp + " uploading");
+      if (nPrep) parts.push(nPrep + " shrinking");
+      if (nRetry) parts.push(nRetry + " waiting to retry");
+      if (nDup) parts.push(nDup + " already in album");
+      if (nFail) parts.push(nFail + " failed");
+      $("[data-mon-count]", mon).textContent = parts.join(" · ");
+      $("[data-mon-bytes]", mon).textContent = fmtMB(okB + curB) + " of " + fmtMB(total);
+
+      // speed over the last ~15 s of bytes actually sent
+      var now = Date.now();
+      samples.push([now, sent]);
+      while (samples.length > 2 && now - samples[0][0] > 15000) samples.shift();
+      var speed = 0;
+      if (samples.length > 1) {
+        var dt = (now - samples[0][0]) / 1000, db = sent - samples[0][1];
+        if (dt >= 1 && db >= 0) speed = db / dt;
+      }
+      $("[data-mon-speed]", mon).textContent = !finished && speed > 0 ? fmtMB(speed) + "/s" : "";
+      var left = total - okB - curB - badB;
+      $("[data-mon-eta]", mon).textContent = !finished && speed > 0 && left > 0 ? "about " + fmtTime(left / speed) + " left" : "";
+      document.title = finished ? baseTitle : pct + "% · " + baseTitle;
+    }
+    setInterval(function () { if (mon && !mon.hidden && !mon.classList.contains("finished")) monitor(); }, 1000);
+
     function fail(job, msg, final) {
       failed++;
-      job.failed = !final;           // a retryable failure: tapping the photo tries again
+      job.failed = !final;
+      job.final = !!final;
+      job.sending = false;
+      monitor();           // a retryable failure: tapping the photo tries again
       job.el.classList.add("err");
       job.el.classList.toggle("retry", !final);
       job.el.querySelector(".esp-q-state").textContent = final ? "failed" : "↻ retry";
@@ -571,7 +646,8 @@
 
     function retry(job) {
       if (!job.failed) return;
-      failed--; job.failed = false; job.tries = 0; job.waiting = false;
+      failed--; job.failed = false; job.tries = 0; job.waiting = false; job.loaded = 0;
+      monitor();
       job.el.classList.remove("err", "retry");
       job.el.querySelector(".esp-q-msg").hidden = true;
       job.el.querySelector(".esp-q-state").textContent = "waiting";
@@ -607,6 +683,7 @@
           }
           pending.push(job);
         });
+        monitor();
         pump();
       }).catch(function (err) { toast(esc(err.message)); });
     }
@@ -644,8 +721,9 @@
     function scheduleRetry(job, msg) {
       var wait = RETRY_WAIT[Math.min(job.tries - 1, RETRY_WAIT.length - 1)];
       var state = job.el.querySelector(".esp-q-state");
-      job.waiting = true;
+      job.waiting = true; job.sending = false; job.loaded = 0;
       job.el.querySelector(".esp-q-bar").style.width = "0";
+      monitor();
       (function tick(left) {
         if (!job.waiting) return;
         if (left <= 0) { job.waiting = false; pending.unshift(job); pump(); return; }
@@ -666,12 +744,15 @@
             e.final = true; throw e;
           }
         });
+        monitor();
         job.preparing.then(function () { active--; send(job); }, function (err) {
           active--; fail(job, err.message, !!err.final); pump();
         });
         return;
       }
       job.tries++;
+      job.sending = true; job.loaded = 0;
+      monitor();
       var fd = new FormData();
       fd.append("file", job.upload, job.upload.name || job.file.name);
       fd.append("album", albumName);
@@ -686,12 +767,17 @@
         if (!e.lengthComputable) return;
         var pct = e.loaded / e.total * 100;
         barEl.style.width = pct + "%";
+        job.loaded = Math.min(e.loaded / e.total, 1) * job.upload.size;
+        monitor();
         state.textContent = pct >= 100 ? "processing…" : Math.floor(pct) + "%";
       };
       var finished = false;
       function finish(ok, msg) {
         if (finished) return; finished = true;
         active--;
+        job.sending = false;
+        if (ok) { job.ok = true; job.dup = !!ok.duplicate; job.loaded = job.upload.size; }
+        else job.loaded = 0;
         if (ok && ok.duplicate) {
           skippedDup++; state.textContent = "already in this album"; barEl.style.width = "100%";
           job.el.classList.add("dup");
@@ -706,6 +792,7 @@
         } else {
           fail(job, msg);
         }
+        monitor();
         pump();
       }
       xhr.onload = function () {
